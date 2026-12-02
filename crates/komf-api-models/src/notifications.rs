@@ -145,20 +145,31 @@ pub struct KomfAppriseRenderResult {
 }
 
 /// 对应 `KomfDiscordTemplates.kt` / `KomfAppriseTemplates.kt`。
+///
+/// 序列化键名对齐 Kotlin 契约（`titleTemplate` / `nameTemplate` 等，
+/// Komelia 侧 `EmbedFieldTemplate.nameTemplate`/`valueTemplate` 为必填）；
+/// `alias` 兼容旧版 Rust/WebUI 使用的短名（`title` / `name` 等）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KomfDiscordTemplates {
+    #[serde(rename = "titleTemplate", alias = "title")]
     pub title: Option<String>,
+    #[serde(rename = "titleUrlTemplate", alias = "titleUrl")]
     pub title_url: Option<String>,
+    #[serde(rename = "descriptionTemplate", alias = "description")]
     pub description: Option<String>,
+    #[serde(rename = "footerTemplate", alias = "footer")]
     pub footer: Option<String>,
+    #[serde(default)]
     pub fields: Vec<KomfDiscordTemplateField>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KomfDiscordTemplateField {
+    #[serde(rename = "nameTemplate", alias = "name")]
     pub name: Option<String>,
+    #[serde(rename = "valueTemplate", alias = "value")]
     pub value: Option<String>,
     pub inline: Option<bool>,
 }
@@ -166,6 +177,59 @@ pub struct KomfDiscordTemplateField {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KomfAppriseTemplates {
+    #[serde(rename = "titleTemplate", alias = "title")]
     pub title: Option<String>,
+    #[serde(rename = "bodyTemplate", alias = "body")]
     pub body: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apprise_templates_use_kotlin_contract_keys() {
+        let tpl = KomfAppriseTemplates {
+            title: Some("t".into()),
+            body: None,
+        };
+        let v = serde_json::to_value(&tpl).unwrap();
+        assert_eq!(v["titleTemplate"], "t");
+        assert!(v.get("title").is_none());
+        assert!(v.get("bodyTemplate").is_some());
+        // 兼容旧 Rust 短名
+        let old: KomfAppriseTemplates =
+            serde_json::from_str(r#"{"title":"a","body":"b"}"#).unwrap();
+        assert_eq!(old.title.as_deref(), Some("a"));
+        assert_eq!(old.body.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn discord_templates_use_kotlin_contract_keys() {
+        let tpl = KomfDiscordTemplates {
+            title: Some("t".into()),
+            title_url: Some("u".into()),
+            description: Some("d".into()),
+            footer: Some("f".into()),
+            fields: vec![KomfDiscordTemplateField {
+                name: Some("n".into()),
+                value: Some("v".into()),
+                inline: Some(true),
+            }],
+        };
+        let v = serde_json::to_value(&tpl).unwrap();
+        assert_eq!(v["titleTemplate"], "t");
+        assert_eq!(v["titleUrlTemplate"], "u");
+        assert_eq!(v["descriptionTemplate"], "d");
+        assert_eq!(v["footerTemplate"], "f");
+        assert_eq!(v["fields"][0]["nameTemplate"], "n");
+        assert_eq!(v["fields"][0]["valueTemplate"], "v");
+        // 兼容旧 Rust 短名
+        let old: KomfDiscordTemplates = serde_json::from_str(
+            r#"{"title":"t","titleUrl":"u","description":"d","footer":"f","fields":[{"name":"n","value":"v","inline":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.title.as_deref(), Some("t"));
+        assert_eq!(old.fields[0].name.as_deref(), Some("n"));
+    }
 }

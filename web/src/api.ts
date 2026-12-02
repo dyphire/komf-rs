@@ -110,7 +110,7 @@ export const api = {
       '/api/notifications/discord/templates',
     ),
   updateDiscordTemplates: (t: any) => req('/api/notifications/discord/templates', { method: 'POST', body: JSON.stringify(t) }),
-  getAppriseTemplates: () => req<{ title?: string; body?: string }>('/api/notifications/apprise/templates'),
+  getAppriseTemplates: () => req<{ titleTemplate?: string; bodyTemplate?: string }>('/api/notifications/apprise/templates'),
   updateAppriseTemplates: (t: any) => req('/api/notifications/apprise/templates', { method: 'POST', body: JSON.stringify(t) }),
   renderDiscord: (body: any) => req<any>('/api/notifications/discord/render', { method: 'POST', body: JSON.stringify(body) }),
   sendDiscord: (body: any) => req('/api/notifications/discord/send', { method: 'POST', body: JSON.stringify(body) }),

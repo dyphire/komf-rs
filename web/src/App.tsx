@@ -1624,22 +1624,22 @@ export default function App() {
               <h2>{t('notif.discordTpl')}</h2>
               <p className="desc">{t('notif.tplDesc')}</p>
               <div className="grid">
-                <Field label="title"><Text value={dTplEdit?.title ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, title: v }))} placeholder="$series.name" /></Field>
-                <Field label="titleUrl"><Text value={dTplEdit?.titleUrl ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, titleUrl: v }))} /></Field>
-                <Field label="footer"><Text value={dTplEdit?.footer ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, footer: v }))} /></Field>
+                <Field label="titleTemplate"><Text value={dTplEdit?.titleTemplate ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, titleTemplate: v }))} placeholder="$series.name" /></Field>
+                <Field label="titleUrlTemplate"><Text value={dTplEdit?.titleUrlTemplate ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, titleUrlTemplate: v }))} /></Field>
+                <Field label="footerTemplate"><Text value={dTplEdit?.footerTemplate ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, footerTemplate: v }))} /></Field>
               </div>
-              <Field label="description"><textarea rows={3} style={{ width: '100%' }} value={dTplEdit?.description ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, description: v.target.value }))} placeholder="$series.metadata.summary" /></Field>
+              <Field label="descriptionTemplate"><textarea rows={3} style={{ width: '100%' }} value={dTplEdit?.descriptionTemplate ?? ''} onChange={(v) => setDTplEdit((t: any) => ({ ...t, descriptionTemplate: v.target.value }))} placeholder="$series.metadata.summary" /></Field>
               <h3 style={{ margin: '10px 0 4px' }}>{t('notif.fieldsTitle')}</h3>
               {(dTplEdit?.fields ?? []).map((f: any, i: number) => (
                 <div className="row" key={i} style={{ gap: 4, marginBottom: 4 }}>
-                  <input style={{ flex: 1, minWidth: 0 }} value={f.name ?? ''} placeholder="name" onChange={(e) => setDField(i, 'name', e.target.value)} />
-                  <input style={{ flex: 2, minWidth: 0 }} value={f.value ?? ''} placeholder="value" onChange={(e) => setDField(i, 'value', e.target.value)} />
+                  <input style={{ flex: 1, minWidth: 0 }} value={f.nameTemplate ?? ''} placeholder="nameTemplate" onChange={(e) => setDField(i, 'nameTemplate', e.target.value)} />
+                  <input style={{ flex: 2, minWidth: 0 }} value={f.valueTemplate ?? ''} placeholder="valueTemplate" onChange={(e) => setDField(i, 'valueTemplate', e.target.value)} />
                   <ToggleRow label="inline" value={!!f.inline} className="inlinerow" onChange={(v) => setDField(i, 'inline', v)} />
                   <button className="btn" onClick={() => setDTplEdit((t: any) => ({ ...t, fields: (t.fields ?? []).filter((_: any, j: number) => j !== i) }))}>{t('remove')}</button>
                 </div>
               ))}
               <div className="row">
-                <button className="btn" onClick={() => setDTplEdit((t: any) => ({ ...t, fields: [...(t?.fields ?? []), { name: '', value: '', inline: false }] }))}>{t('addField')}</button>
+                <button className="btn" onClick={() => setDTplEdit((t: any) => ({ ...t, fields: [...(t?.fields ?? []), { nameTemplate: '', valueTemplate: '', inline: false }] }))}>{t('addField')}</button>
                 <button className="btn" onClick={() => setDTplEdit(clone(dTpl))} disabled={!dTpl}>{t('discard')}</button>
                 <span style={{ flex: 1 }} />
                 <button className="btn primary" disabled={!dTplEdit || notifBusy === 'discord-save'} onClick={() => notifAction('discord', 'save')}>{notifBusy === 'discord-save' ? t('saving') : t('notif.saveTpl')}</button>
@@ -1651,8 +1651,8 @@ export default function App() {
             <div className="card">
               <h2>{t('notif.appriseTpl')}</h2>
               <p className="desc">{t('notif.appriseTplDesc')}</p>
-              <Field label="title"><Text value={aTplEdit?.title ?? ''} onChange={(v) => setATplEdit((t: any) => ({ ...t, title: v }))} placeholder="$series.name" /></Field>
-              <Field label="body"><textarea rows={5} style={{ width: '100%' }} value={aTplEdit?.body ?? ''} onChange={(v) => setATplEdit((t: any) => ({ ...t, body: v.target.value }))} placeholder="$series.metadata.summary" /></Field>
+              <Field label="titleTemplate"><Text value={aTplEdit?.titleTemplate ?? ''} onChange={(v) => setATplEdit((t: any) => ({ ...t, titleTemplate: v }))} placeholder="$series.name" /></Field>
+              <Field label="bodyTemplate"><textarea rows={5} style={{ width: '100%' }} value={aTplEdit?.bodyTemplate ?? ''} onChange={(v) => setATplEdit((t: any) => ({ ...t, bodyTemplate: v.target.value }))} placeholder="$series.metadata.summary" /></Field>
               <div className="row">
                 <button className="btn" onClick={() => setATplEdit(clone(aTpl))} disabled={!aTpl}>{t('discard')}</button>
                 <span style={{ flex: 1 }} />
