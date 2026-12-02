@@ -146,10 +146,11 @@ pub struct KomfAppriseRenderResult {
 
 /// 对应 `KomfDiscordTemplates.kt` / `KomfAppriseTemplates.kt`。
 ///
-/// 序列化键名对齐 Kotlin 契约（`titleTemplate` / `nameTemplate` 等，
-/// Komelia 侧 `EmbedFieldTemplate.nameTemplate`/`valueTemplate` 为必填）；
-/// `alias` 兼容旧版 Rust/WebUI 使用的短名（`title` / `name` 等）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 与 `KomfMetadataJobResponse` 同一策略：序列化同时输出 Kotlin 契约键名
+/// （`titleTemplate` / `nameTemplate` 等，Komelia 必填）与旧版 komf-rs 短名
+/// （`title` / `name` 等，存量客户端沿用），两个方向的客户端都不破坏；
+/// 反序列化通过 `alias` 两者均可。
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KomfDiscordTemplates {
     #[serde(rename = "titleTemplate", alias = "title")]
@@ -164,7 +165,26 @@ pub struct KomfDiscordTemplates {
     pub fields: Vec<KomfDiscordTemplateField>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Serialize for KomfDiscordTemplates {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(9))?;
+        // Kotlin 契约键名
+        map.serialize_entry("titleTemplate", &self.title)?;
+        map.serialize_entry("titleUrlTemplate", &self.title_url)?;
+        map.serialize_entry("descriptionTemplate", &self.description)?;
+        map.serialize_entry("footerTemplate", &self.footer)?;
+        map.serialize_entry("fields", &self.fields)?;
+        // 旧版 komf-rs 短名（向后兼容存量客户端）
+        map.serialize_entry("title", &self.title)?;
+        map.serialize_entry("titleUrl", &self.title_url)?;
+        map.serialize_entry("description", &self.description)?;
+        map.serialize_entry("footer", &self.footer)?;
+        map.end()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KomfDiscordTemplateField {
     #[serde(rename = "nameTemplate", alias = "name")]
@@ -174,13 +194,38 @@ pub struct KomfDiscordTemplateField {
     pub inline: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Serialize for KomfDiscordTemplateField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(5))?;
+        map.serialize_entry("nameTemplate", &self.name)?;
+        map.serialize_entry("valueTemplate", &self.value)?;
+        map.serialize_entry("inline", &self.inline)?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("value", &self.value)?;
+        map.end()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KomfAppriseTemplates {
     #[serde(rename = "titleTemplate", alias = "title")]
     pub title: Option<String>,
     #[serde(rename = "bodyTemplate", alias = "body")]
     pub body: Option<String>,
+}
+
+impl Serialize for KomfAppriseTemplates {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("titleTemplate", &self.title)?;
+        map.serialize_entry("bodyTemplate", &self.body)?;
+        map.serialize_entry("title", &self.title)?;
+        map.serialize_entry("body", &self.body)?;
+        map.end()
+    }
 }
 
 #[cfg(test)]
@@ -195,8 +240,9 @@ mod tests {
         };
         let v = serde_json::to_value(&tpl).unwrap();
         assert_eq!(v["titleTemplate"], "t");
-        assert!(v.get("title").is_none());
+        assert_eq!(v["title"], "t");
         assert!(v.get("bodyTemplate").is_some());
+        assert!(v.get("body").is_some());
         // 兼容旧 Rust 短名
         let old: KomfAppriseTemplates =
             serde_json::from_str(r#"{"title":"a","body":"b"}"#).unwrap();
@@ -224,6 +270,13 @@ mod tests {
         assert_eq!(v["footerTemplate"], "f");
         assert_eq!(v["fields"][0]["nameTemplate"], "n");
         assert_eq!(v["fields"][0]["valueTemplate"], "v");
+        // 旧短名同时输出，存量客户端不受影响
+        assert_eq!(v["title"], "t");
+        assert_eq!(v["titleUrl"], "u");
+        assert_eq!(v["description"], "d");
+        assert_eq!(v["footer"], "f");
+        assert_eq!(v["fields"][0]["name"], "n");
+        assert_eq!(v["fields"][0]["value"], "v");
         // 兼容旧 Rust 短名
         let old: KomfDiscordTemplates = serde_json::from_str(
             r#"{"title":"t","titleUrl":"u","description":"d","footer":"f","fields":[{"name":"n","value":"v","inline":true}]}"#,
