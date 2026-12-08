@@ -479,6 +479,20 @@ const EH_TAG_BLACKLIST: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TagTranslator {
     tagsdict: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// 命名空间译名（`data[].frontMatters.name`）：namespace(小写) → 译名。
+    /// 用于「标签命名空间」开启时把 `female:` / `character:` 等前缀也写成本地化名称。
+    ns_names: std::collections::HashMap<String, String>,
+}
+
+/// 清洗翻译库里的名称（去 emoji + trim + 空校验）。
+fn clean_translation_name(raw: Option<&str>) -> Option<String> {
+    let name = raw.map(remove_emoji)?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 impl TagTranslator {
@@ -492,8 +506,14 @@ impl TagTranslator {
             name: Option<String>,
         }
         #[derive(serde::Deserialize)]
+        struct FrontMatters {
+            name: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
         struct NamespaceGroup {
             namespace: String,
+            #[serde(default, rename = "frontMatters")]
+            front_matters: Option<FrontMatters>,
             #[serde(default)]
             data: std::collections::HashMap<String, TagInfo>,
         }
@@ -506,22 +526,23 @@ impl TagTranslator {
         let reader = std::io::BufReader::new(file);
         let db: Db = serde_json::from_reader(reader).ok()?;
         let mut tagsdict = std::collections::HashMap::new();
+        let mut ns_names = std::collections::HashMap::new();
         for group in db.data {
             let namespace = group.namespace.trim().to_lowercase();
             if namespace.is_empty() {
                 continue;
             }
+            // 命名空间译名（`frontMatters.name`，如 parody → 原作）；缺失则回退英文原名。
+            if let Some(name) = group
+                .front_matters
+                .as_ref()
+                .and_then(|f| clean_translation_name(f.name.as_deref()))
+            {
+                ns_names.insert(namespace.clone(), name);
+            }
             let mut map = std::collections::HashMap::new();
             for (tag, info) in group.data {
-                let name = info.name.as_deref().map(remove_emoji).and_then(|n| {
-                    let n = n.trim().to_string();
-                    if n.is_empty() {
-                        None
-                    } else {
-                        Some(n)
-                    }
-                });
-                if let Some(name) = name {
+                if let Some(name) = clean_translation_name(info.name.as_deref()) {
                     map.insert(tag.trim().to_lowercase(), name);
                 }
             }
@@ -538,8 +559,15 @@ impl TagTranslator {
                 map.shrink_to_fit();
             }
             tagsdict.shrink_to_fit();
-            Some(Self { tagsdict })
+            ns_names.shrink_to_fit();
+            Some(Self { tagsdict, ns_names })
         }
+    }
+
+    /// 命名空间译名（`frontMatters.name`，如 parody → 原作）；未命中 → None（调用方用英文原名）。
+    pub(crate) fn namespace_name(&self, namespace: &str) -> Option<String> {
+        let key = namespace.trim().to_lowercase();
+        self.ns_names.get(&key).cloned()
     }
 
     /// 翻译（对齐 ehtranslator.get_translation）：
@@ -584,6 +612,65 @@ fn remove_emoji(s: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// 标签命名空间 → Komga 书籍 notableEntities 拆分
+// ---------------------------------------------------------------------------
+
+/// 可迁移到 Komga 书籍 `notableEntities` 的标签前缀（原始命名空间名 + EhTagTranslation
+/// 官方译名 `frontMatters.name`）。`other` / `tag` 刻意不在内：它们保持英文原样、
+/// 永远留在 tags 通道（也是拆分规则的稳定判据）。
+pub const NOTABLE_TAG_NAMESPACES: &[&str] = &[
+    "parody",
+    "character",
+    "female",
+    "male",
+    "mixed",
+    "location",
+    "原作",
+    "角色",
+    "女性",
+    "男性",
+    "混合",
+    "地点",
+];
+
+/// 拆分「标签命名空间」形态的标签：
+/// 返回（留在 tags 的标签，notableEntities 的 `(kind, name)` 对），均保持原顺序且去重。
+///
+/// - 命中 [`NOTABLE_TAG_NAMESPACES`] 的 `kind:name` → (kind, name)；
+/// - `other:` / `tag:` → 去掉命名空间前缀，只把**裸标签名**留在 tags（如 `webtoon`）；
+/// - 其余（`score:N`、出版社标签等非 EH 命名空间）→ 原样留在 tags。
+pub fn split_notable_tags(tags: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+    let mut kept: Vec<String> = Vec::new();
+    let mut kept_seen = std::collections::HashSet::new();
+    let mut notable: Vec<(String, String)> = Vec::new();
+    let mut notable_seen = std::collections::HashSet::new();
+    for tag in tags {
+        match tag.split_once(':') {
+            Some((kind, name))
+                if !name.trim().is_empty() && NOTABLE_TAG_NAMESPACES.contains(&kind) =>
+            {
+                if notable_seen.insert((kind.to_string(), name.to_string())) {
+                    notable.push((kind.to_string(), name.to_string()));
+                }
+            }
+            // `other:` / `tag:` 是普通标签的命名空间标记：写入 tags 时去掉前缀。
+            Some((kind, name)) if kind == "other" || kind == "tag" => {
+                let name = name.trim().to_string();
+                if !name.is_empty() && kept_seen.insert(name.clone()) {
+                    kept.push(name);
+                }
+            }
+            _ => {
+                if kept_seen.insert(tag.clone()) {
+                    kept.push(tag.clone());
+                }
+            }
+        }
+    }
+    (kept, notable)
+}
+
+// ---------------------------------------------------------------------------
 // 标签翻译库更新机制（应用内部统一接管；对齐 hentai-assistant ehtranslator.py）
 // ---------------------------------------------------------------------------
 
@@ -593,6 +680,15 @@ pub(crate) const DEFAULT_TAG_TRANSLATION_URL: &str =
 
 /// 定期检查间隔：每 24 小时（对齐 hentai-assistant CHECK_INTERVAL_HOURS=24）。
 pub(crate) const TAG_TRANSLATION_UPDATE_HOURS: u64 = 24;
+
+/// 生效的翻译库下载地址：未配置 / 空白（如 UI 或旧配置残留的 `''`）→ 官方 release 默认地址。
+/// 空字符串直接当 URL 用会让请求 build 失败（reqwest "builder error"），导致翻译库永远下载不到。
+fn tag_translation_url_or_default(url: Option<&str>) -> String {
+    url.map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or(DEFAULT_TAG_TRANSLATION_URL)
+        .to_string()
+}
 
 /// 翻译库缓存路径（缺省 workDir/ehentai/db.text.json）。
 fn tag_translation_db_path(work_dir: Option<&std::path::Path>) -> std::path::PathBuf {
@@ -648,7 +744,8 @@ async fn download_tag_translation_db(
             return false;
         }
         Err(e) => {
-            tracing::warn!("tag translation download failed: {e}");
+            // 带上地址：`builder error` 多半是配置的 URL 非法（空串/相对路径）。
+            tracing::warn!("tag translation download failed ({url}): {e}");
             return false;
         }
     };
@@ -1354,6 +1451,8 @@ pub struct EHentaiMetadataMapper {
     /// EhTagTranslation 标签翻译共享槽（None=禁用；标签处理时命中则用中文名）。
     /// 应用内部定期更新机制会重建并替换槽内翻译器（同步 RwLock，短临界区）。
     tag_translator: Option<std::sync::Arc<std::sync::RwLock<Option<TagTranslator>>>>,
+    /// 标签命名空间（`tagNamespace`）：true → 标签统一写成 `命名空间:标签名`。
+    tag_namespace: bool,
 }
 
 impl EHentaiMetadataMapper {
@@ -1417,7 +1516,20 @@ impl EHentaiMetadataMapper {
             translator_keywords,
             male_only_tags,
             tag_translator,
+            tag_namespace: false,
         }
+    }
+
+    /// 标签命名空间开关（`tagNamespace`）：开启后标签统一带命名空间前缀。
+    /// builder 风格，避免改动 `with_options` 的 9 个位置参数（既有调用点较多）。
+    pub(crate) fn with_tag_namespace(mut self, enabled: bool) -> Self {
+        self.tag_namespace = enabled;
+        self
+    }
+
+    /// 标签命名空间是否开启（供 notableEntities 拆分判定）。
+    pub fn tag_namespace_enabled(&self) -> bool {
+        self.tag_namespace
     }
 
     /// 特殊化（超 Kotlin）：搜索/匹配标题含「中国翻訳」→ 强制 zh；含「英訳」→ 强制 en。
@@ -1599,20 +1711,52 @@ impl EHentaiMetadataMapper {
                         }
                         n.to_string()
                     };
+                    // 命名空间前缀（`tagNamespace` 开启时生效）：
+                    // - `other` / `tag` 保持英文原样（稳定的「留在 tags 通道」标记，也是
+                    //   notableEntities 拆分的判据）；
+                    // - 其余命名空间优先用翻译库的命名空间译名（frontMatters.name），未命中回退英文原名。
+                    let ns_prefix = |ns: &str| -> String {
+                        if ns == "other" || ns == "tag" {
+                            return ns.to_string();
+                        }
+                        if let Some(shared) = &self.tag_translator {
+                            if let Ok(guard) = shared.read() {
+                                if let Some(translator) = guard.as_ref() {
+                                    if let Some(name) = translator.namespace_name(ns) {
+                                        return name;
+                                    }
+                                }
+                            }
+                        }
+                        ns.to_string()
+                    };
+                    // 输出标签：命名空间关闭时保持原形态（parody/character 带英文前缀，
+                    // 其余裸名）；开启时全部带前缀。
+                    let emit = |ns: &str, name: String, legacy_prefixed: bool| -> String {
+                        if self.tag_namespace {
+                            format!("{}:{name}", ns_prefix(ns))
+                        } else if legacy_prefixed {
+                            format!("{ns}:{name}")
+                        } else {
+                            name
+                        }
+                    };
                     match ns_l.as_str() {
                         "language" => None,
                         "parody" => {
                             if name_l == "original" || name_l == "various" {
                                 None
                             } else {
-                                Some(format!("parody:{}", tr(name, Some("parody"))))
+                                Some(emit("parody", tr(name, Some("parody")), true))
                             }
                         }
-                        "character" => Some(format!("character:{}", tr(name, Some("character")))),
-                        "female" | "mixed" | "location" => Some(tr(name, Some(&ns_l))),
+                        "character" => Some(emit("character", tr(name, Some("character")), true)),
+                        "female" | "mixed" | "location" => {
+                            Some(emit(&ns_l, tr(name, Some(&ns_l)), false))
+                        }
                         "male" => {
                             if self.male_only_tags.iter().any(|m| m == &name_l) {
-                                Some(tr(name, Some("male")))
+                                Some(emit("male", tr(name, Some("male")), false))
                             } else {
                                 None
                             }
@@ -1626,7 +1770,7 @@ impl EHentaiMetadataMapper {
                                 } else {
                                     Some(ns_l.as_str())
                                 };
-                                Some(tr(name, with_ns))
+                                Some(emit(&ns_l, tr(name, with_ns), false))
                             }
                         }
                         _ => None,
@@ -1911,6 +2055,9 @@ pub struct EHentaiMetadataProvider {
     /// 自动匹配仅 gid 匹配（Rust 扩展）：true → match 只做 gid 精准搜索，
     /// 无 gid / gid 无结果都跳过（不回落普通相似度搜索）；links 匹配不受影响。
     gid_only_match: bool,
+    /// 写入重要实体（`writeNotableEntities`）：与 `tagNamespace` 同时开启时把命名空间
+    /// 标签拆到媒体服务器书籍的 notableEntities。属于 provider 的输出决策。
+    write_notable_entities: bool,
     /// 对应 Kotlin cache4k expireAfterWrite(5.minutes)（共享 TtlCache，含 10_000 条软上限）。
     cache: TtlCache<ProviderSeriesId, EHentaiBook>,
 }
@@ -1943,10 +2090,7 @@ pub fn create_provider(
     let tag_translator = if config.tag_translation_enabled {
         let tt_path = tag_translation_db_path(work_dir);
         let tt_meta = tag_translation_meta_path(work_dir);
-        let url = config
-            .tag_translation_url
-            .clone()
-            .unwrap_or_else(|| DEFAULT_TAG_TRANSLATION_URL.to_string());
+        let url = tag_translation_url_or_default(config.tag_translation_url.as_deref());
         let shared: std::sync::Arc<std::sync::RwLock<Option<TagTranslator>>> =
             std::sync::Arc::new(std::sync::RwLock::new(TagTranslator::load(&tt_path)));
         // 后台周期任务：立即检查一次，之后每 24h（对齐 CHECK_INTERVAL_HOURS）。
@@ -2017,10 +2161,12 @@ pub fn create_provider(
             male_only_tags,
             config.title_template.clone(),
             tag_translator,
-        ),
+        )
+        .with_tag_namespace(config.tag_namespace),
         name_matcher,
         fetch_series_covers: config.series_metadata.thumbnail,
         gid_only_match: config.gid_only_match,
+        write_notable_entities: config.write_notable_entities,
         archive_category_filter: config.archive.search_category_filter.clone(),
         archive_uploader_filter: config.archive.search_uploader_filter.clone(),
         archive,
@@ -2159,6 +2305,11 @@ impl MetadataProvider for EHentaiMetadataProvider {
     }
     fn provider_name(&self) -> CoreProviders {
         CoreProviders::EHentai
+    }
+
+    fn notable_entities_split_enabled(&self) -> bool {
+        // 命名空间形态（kind:name）是拆分前提；写入重要实体是第二个独立开关。
+        self.metadata_mapper.tag_namespace_enabled() && self.write_notable_entities
     }
 
     fn alternative_titles_enabled(&self) -> bool {
@@ -2625,22 +2776,27 @@ mod tests {
 
     /// 临时 db.text.json（EhTagTranslation 格式：{"data":[{"namespace":..,"data":{..}}]}）。
     fn write_test_db() -> std::path::PathBuf {
+        // 每次调用生成独立文件名：多个测试并行写/删同一路径会互相干扰（读到半写文件）。
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let path =
-            std::env::temp_dir().join(format!("ehentai_test_db_{}.json", std::process::id()));
+            std::env::temp_dir().join(format!("ehentai_test_db_{}_{seq}.json", std::process::id()));
         let json = r#"{"data":[
-            {"namespace":"female","data":{
+            {"namespace":"female","frontMatters":{"name":"女性"},"data":{
                 "anal":{"name":"肛门","intro":""},
                 "ahegao":{"name":"阿嘿颜"}
             }},
-            {"namespace":"parody","data":{
+            {"namespace":"parody","frontMatters":{"name":"原作"},"data":{
                 "original":{"name":"原创"}
             }},
-            {"namespace":"character","data":{
+            {"namespace":"character","frontMatters":{"name":"角色"},"data":{
                 "hatsune miku":{"name":"初音ミク 🎵"}
             }},
-            {"namespace":"male","data":{
+            {"namespace":"male","frontMatters":{"name":"男性"},"data":{
                 "dilf":{"name":"大叔"}
             }},
+            {"namespace":"other","frontMatters":{"name":"其他"},"data":{}},
             {"namespace":"reclass","data":{
                 "manga":{"name":"漫画"}
             }}
@@ -2684,6 +2840,20 @@ mod tests {
         assert_eq!(tr.translate("   ", Some("female")), None);
         // 文件缺失 → None（等效禁用）
         assert!(TagTranslator::load(std::path::Path::new("no_such_db.json")).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 命名空间译名（frontMatters.name）：大小写/空白容错，缺失 → None。
+    #[test]
+    fn tag_translator_namespace_names() {
+        let path = write_test_db();
+        let tr = TagTranslator::load(&path).expect("load db");
+        assert_eq!(tr.namespace_name("female").as_deref(), Some("女性"));
+        assert_eq!(tr.namespace_name(" Female ").as_deref(), Some("女性"));
+        assert_eq!(tr.namespace_name("other").as_deref(), Some("其他"));
+        // 无 frontMatters 的命名空间 → None（调用方回退英文原名）
+        assert_eq!(tr.namespace_name("reclass"), None);
+        assert_eq!(tr.namespace_name("unknown"), None);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2785,6 +2955,31 @@ mod tests {
         assert_eq!(
             DEFAULT_TAG_TRANSLATION_URL,
             "https://github.com/EhTagTranslation/Database/releases/latest/download/db.text.json"
+        );
+    }
+
+    /// 翻译库地址回退：未配置 / 空白 → 默认官方地址（空串会让请求 build 失败）。
+    #[test]
+    fn tag_translation_url_falls_back_to_default() {
+        assert_eq!(
+            tag_translation_url_or_default(None),
+            DEFAULT_TAG_TRANSLATION_URL
+        );
+        assert_eq!(
+            tag_translation_url_or_default(Some("")),
+            DEFAULT_TAG_TRANSLATION_URL
+        );
+        assert_eq!(
+            tag_translation_url_or_default(Some("   ")),
+            DEFAULT_TAG_TRANSLATION_URL
+        );
+        assert_eq!(
+            tag_translation_url_or_default(Some("https://example.org/db.json")),
+            "https://example.org/db.json"
+        );
+        assert_eq!(
+            tag_translation_url_or_default(Some("  https://example.org/db.json  ")),
+            "https://example.org/db.json"
         );
     }
 
@@ -3721,6 +3916,120 @@ mod tests {
             meta.metadata.reading_direction,
             Some(ReadingDirection::Webtoon)
         );
+    }
+
+    /// 标签命名空间开启（无翻译库）：保留规则不变，仅统一加英文命名空间前缀
+    /// （other / tag 保持英文原样，仍留在 tags 通道）。
+    #[test]
+    fn to_series_metadata_tags_with_namespace() {
+        let mapper = EHentaiMetadataMapper::new(
+            crate::config::SeriesMetadataConfig::default(),
+            vec![AuthorRole::Writer],
+            vec![AuthorRole::Penciller],
+            vec![],
+        )
+        .with_tag_namespace(true);
+        let mut b = book(4, "t", "Title", None);
+        b.tags = Some(vec![
+            "language:english".to_string(),
+            "parody:original".to_string(),
+            "character:Ch".to_string(),
+            "female:f1".to_string(),
+            "male:catboy".to_string(),
+            "mixed:m1".to_string(),
+            "location:l1".to_string(),
+            "other:webtoon".to_string(),
+            "tag:tt".to_string(),
+        ]);
+        let meta = mapper.to_series_metadata(&b, None, None);
+        assert_eq!(
+            meta.metadata.tags,
+            vec![
+                "character:Ch".to_string(),
+                "female:f1".to_string(),
+                "male:catboy".to_string(),
+                "mixed:m1".to_string(),
+                "location:l1".to_string(),
+                "other:webtoon".to_string(),
+                "tag:tt".to_string(),
+            ]
+        );
+    }
+
+    /// 标签命名空间 + 标签翻译：前缀用命名空间译名；other/tag 前缀保持英文原样。
+    #[test]
+    fn to_series_metadata_tags_with_namespace_and_translation() {
+        let mapper = mapper_with_translator().with_tag_namespace(true);
+        let mut b = book(5, "t", "Title", None);
+        b.tags = Some(vec![
+            "language:english".to_string(),
+            "character:hatsune miku".to_string(),
+            "female:anal".to_string(),
+            "male:dilf".to_string(),
+            "male:netorare".to_string(),
+            "other:webtoon".to_string(),
+            "tag:tt".to_string(),
+        ]);
+        let meta = mapper.to_series_metadata(&b, None, None);
+        assert_eq!(
+            meta.metadata.tags,
+            vec![
+                "角色:初音ミク".to_string(),
+                "女性:肛门".to_string(),
+                "男性:大叔".to_string(),
+                // other / tag 前缀不翻译（稳定的「留在 tags 通道」标记）
+                "other:webtoon".to_string(),
+                "tag:tt".to_string(),
+            ]
+        );
+    }
+
+    /// notableEntities 拆分：命名空间标签 → (kind, name)；other/tag 去前缀后按裸名留在 tags。
+    #[test]
+    fn split_notable_tags_moves_namespace_kinds() {
+        let tags: Vec<String> = [
+            "character:Ch",
+            "女性:肛门",
+            "other:webtoon",
+            "tag:tt",
+            "score:8",
+            "mixed:m1",
+        ]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+        let (kept, notable) = split_notable_tags(&tags);
+        assert_eq!(
+            kept,
+            vec![
+                "webtoon".to_string(),
+                "tt".to_string(),
+                "score:8".to_string(),
+            ]
+        );
+        assert_eq!(
+            notable,
+            vec![
+                ("character".to_string(), "Ch".to_string()),
+                ("女性".to_string(), "肛门".to_string()),
+                ("mixed".to_string(), "m1".to_string()),
+            ]
+        );
+        // 全部为可迁移标签 → 保留列表为空（调用方需显式下发空 tags 清空旧值）
+        let only_notable: Vec<String> = vec!["female:f1".to_string()];
+        let (kept, notable) = split_notable_tags(&only_notable);
+        assert!(kept.is_empty());
+        assert_eq!(notable, vec![("female".to_string(), "f1".to_string())]);
+        // 空输入
+        let (kept, notable) = split_notable_tags(&[]);
+        assert!(kept.is_empty());
+        assert!(notable.is_empty());
+        // other:/tag: 去前缀后同名标签去重（保序）
+        let dupes: Vec<String> = ["other:webtoon", "tag:webtoon", "webtoon", "other:webtoon"]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        assert_eq!(split_notable_tags(&dupes).0, vec!["webtoon".to_string()]);
     }
 
     /// Live 复现 search_series 全流程：queries → search_by_title → apply_language_preference。

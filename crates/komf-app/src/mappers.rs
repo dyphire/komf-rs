@@ -730,6 +730,8 @@ fn to_ehentai_dto(config: &EHentaiConfig) -> EHentaiConfigDto {
         translator_keywords: Some(config.translator_keywords.clone()),
         male_only_tags_file: config.male_only_tags_file.clone(),
         title_template: Some(config.title_template.clone()),
+        tag_namespace: Some(config.tag_namespace),
+        write_notable_entities: Some(config.write_notable_entities),
         tag_translation_enabled: Some(config.tag_translation_enabled),
         tag_translation_url: config.tag_translation_url.clone(),
         search_domain: Some(config.search_domain.clone()),
@@ -1450,6 +1452,10 @@ fn from_ehentai_dto(dto: &EHentaiConfigDto, base: &EHentaiConfig) -> EHentaiConf
             .title_template
             .clone()
             .unwrap_or_else(|| base.title_template.clone()),
+        tag_namespace: dto.tag_namespace.unwrap_or(base.tag_namespace),
+        write_notable_entities: dto
+            .write_notable_entities
+            .unwrap_or(base.write_notable_entities),
         tag_translation_enabled: dto
             .tag_translation_enabled
             .unwrap_or(base.tag_translation_enabled),

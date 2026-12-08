@@ -172,6 +172,26 @@ pub struct KomgaBookMetadataDto {
     #[serde(default)]
     pub links: Vec<KomgaWebLinkDto>,
     pub links_lock: bool,
+    /// 能力探测：Komga ≥1.29 / kmrs ≥0.27.3 的书籍 metadata 带 `notableEntities` 键
+    /// （旧版本无该键 → false）。只关心「键是否存在」，值本身丢弃。
+    #[serde(
+        rename = "notableEntities",
+        default,
+        deserialize_with = "any_json_value_present"
+    )]
+    pub supports_notable_entities: bool,
+    #[serde(default)]
+    pub notable_entities_lock: bool,
+}
+
+/// 反序列化任意 JSON 值并返回 true（字段存在即代表服务端支持该能力）。
+fn any_json_value_present<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::IgnoredAny;
+    IgnoredAny::deserialize(deserializer)?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +296,8 @@ pub struct KomgaBookMetadataUpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: PatchValue<Vec<KomgaWebLinkDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub notable_entities: PatchValue<Vec<KomgaNotableEntityDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title_lock: PatchValue<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_lock: PatchValue<bool>,
@@ -293,6 +315,15 @@ pub struct KomgaBookMetadataUpdateRequest {
     pub isbn_lock: PatchValue<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links_lock: PatchValue<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notable_entities_lock: PatchValue<bool>,
+}
+
+/// 书籍重要实体（Komga ≥1.29 `BookMetadataUpdateDto.notableEntities`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KomgaNotableEntityDto {
+    pub kind: String,
+    pub name: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +342,9 @@ pub struct KomgaClient {
     alternate_title_labels: AlternateTitleLabelsConfig,
     /// postProcessing.alternativeSeriesTitleLanguages：备用标题存在语言时仅写入配置内语言。
     alternative_title_languages: Vec<String>,
+    /// 服务端 notableEntities 能力（三态，避免重复探测）：
+    /// 0=未知，1=支持，2=不支持（旧 Komga / 代理裁剪字段）。
+    notable_entities_support: std::sync::atomic::AtomicU8,
 }
 
 /// Komga 服务端会话：每次响应回来刷新（`store_from_headers`），后续请求复用。
@@ -400,6 +434,7 @@ impl KomgaClient {
             thumbnail_size_limit,
             alternate_title_labels,
             alternative_title_languages,
+            notable_entities_support: std::sync::atomic::AtomicU8::new(0),
         })
     }
 
@@ -703,6 +738,8 @@ impl KomgaClient {
 
     fn to_book(&self, dto: &KomgaBookDto) -> MediaServerBook {
         let metadata = &dto.metadata;
+        // 能力探测：响应里出现 `notableEntities` 键即视为服务端支持（首个响应即缓存）。
+        self.record_notable_entities_support(metadata.supports_notable_entities);
         MediaServerBook {
             id: MediaServerBookId(dto.id.clone()),
             series_id: MediaServerSeriesId(dto.series_id.clone()),
@@ -754,9 +791,21 @@ impl KomgaClient {
                 tags_lock: metadata.tags_lock,
                 isbn_lock: metadata.isbn_lock,
                 links_lock: metadata.links_lock,
+                notable_entities_lock: metadata.notable_entities_lock,
             },
             deleted: dto.deleted,
         }
+    }
+
+    /// 记录服务端 notableEntities 能力（首个书籍响应即可判定；`compare_exchange` 幂等）。
+    fn record_notable_entities_support(&self, supported: bool) {
+        use std::sync::atomic::Ordering;
+        let _ = self.notable_entities_support.compare_exchange(
+            0,
+            if supported { 1 } else { 2 },
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -847,6 +896,7 @@ pub fn series_metadata_reset_request(
 pub fn book_metadata_reset_request(
     name: &str,
     metadata: &MediaServerBookMetadata,
+    include_notable_entities: bool,
 ) -> KomgaBookMetadataUpdateRequest {
     KomgaBookMetadataUpdateRequest {
         title: unless_locked(metadata.title_lock, Some(Some(name.to_string()))),
@@ -858,6 +908,12 @@ pub fn book_metadata_reset_request(
         tags: unless_locked(metadata.tags_lock, Some(Some(Vec::new()))),
         isbn: unless_locked(metadata.isbn_lock, Some(None)),
         links: unless_locked(metadata.links_lock, Some(Some(Vec::new()))),
+        // 重置语义：服务端确认支持时才清空重要实体（旧版本收到未知字段会报错，必须省略）。
+        notable_entities: if include_notable_entities {
+            unless_locked(metadata.notable_entities_lock, Some(Some(Vec::new())))
+        } else {
+            None
+        },
         title_lock: None,
         summary_lock: None,
         number_lock: None,
@@ -867,6 +923,7 @@ pub fn book_metadata_reset_request(
         tags_lock: None,
         isbn_lock: None,
         links_lock: None,
+        notable_entities_lock: None,
     }
 }
 
@@ -998,6 +1055,15 @@ pub fn to_book_update_request(
                 .collect()
         })),
         tags: patch(update.tags.clone()),
+        notable_entities: patch(update.notable_entities.as_ref().map(|entities| {
+            entities
+                .iter()
+                .map(|e| KomgaNotableEntityDto {
+                    kind: e.kind.clone(),
+                    name: e.name.clone(),
+                })
+                .collect()
+        })),
         isbn: patch(update.isbn.clone().map(Some)),
         links: patch(update.links.as_ref().map(|links| {
             links
@@ -1017,6 +1083,7 @@ pub fn to_book_update_request(
         tags_lock: patch(update.tags_lock),
         isbn_lock: patch(update.isbn_lock),
         links_lock: patch(update.links_lock),
+        notable_entities_lock: patch(update.notable_entities_lock),
     }
 }
 
@@ -1350,6 +1417,21 @@ impl MediaServerClient for KomgaClient {
         Ok(())
     }
 
+    async fn supports_notable_entities(&self, series_id: &MediaServerSeriesId) -> bool {
+        use std::sync::atomic::Ordering;
+        match self.notable_entities_support.load(Ordering::Relaxed) {
+            1 => true,
+            2 => false,
+            // 未知：拉一次书籍列表（`to_book` 会记录能力），随后按缓存判定。
+            _ => {
+                if self.get_books(series_id).await.is_err() {
+                    return false;
+                }
+                self.notable_entities_support.load(Ordering::Relaxed) == 1
+            }
+        }
+    }
+
     async fn update_book_metadata(
         &self,
         book_id: &MediaServerBookId,
@@ -1385,7 +1467,13 @@ impl MediaServerClient for KomgaClient {
     }
 
     async fn reset_book_metadata(&self, book: &MediaServerBook) -> Result<(), MediaServerError> {
-        let request = book_metadata_reset_request(&book.name, &book.metadata);
+        // 能力探测结果未知/不支持时省略 notableEntities（旧 Komga 收到未知字段会 400）。
+        let include_notable_entities = self
+            .notable_entities_support
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 1;
+        let request =
+            book_metadata_reset_request(&book.name, &book.metadata, include_notable_entities);
         let response = self
             .send(
                 self.http
@@ -1689,6 +1777,7 @@ mod tests {
             links: None,
             number: None,
             number_sort: None,
+            notable_entities: None,
             title_lock: None,
             summary_lock: None,
             number_lock: None,
@@ -1698,6 +1787,7 @@ mod tests {
             tags_lock: None,
             isbn_lock: None,
             links_lock: None,
+            notable_entities_lock: None,
         }
     }
 
@@ -1776,7 +1866,7 @@ mod tests {
     fn book_reset_request_skips_locked_fields() {
         let mut md = MediaServerBookMetadata::default();
         md.title_lock = true;
-        let req = book_metadata_reset_request("My Book", &md);
+        let req = book_metadata_reset_request("My Book", &md, false);
         let v = json(&req);
         assert!(v.get("title").is_none(), "locked title must be omitted");
         assert_eq!(v["summary"], "");
@@ -1786,7 +1876,8 @@ mod tests {
 
     #[test]
     fn book_reset_request_omits_none_fields() {
-        let req = book_metadata_reset_request("Chapter 1", &MediaServerBookMetadata::default());
+        let req =
+            book_metadata_reset_request("Chapter 1", &MediaServerBookMetadata::default(), false);
         let v = json(&req);
         assert_eq!(v["title"], "Chapter 1");
         assert_eq!(v["summary"], "");
@@ -1976,17 +2067,107 @@ mod tests {
         // Komga 标准 AuthorRole 序列化为小写（writer/penciller/...）；大写枚举名会被存为自定义角色
         assert_eq!(v["authors"][0]["role"], "writer");
         assert!(v.get("releaseDate").is_none());
+        // 未设置 notableEntities → 字段省略（旧版 Komga 不接受未知字段）
+        assert!(v.get("notableEntities").is_none());
+    }
+
+    /// notableEntities 与锁字段的序列化（camelCase + 空数组清空语义）。
+    #[test]
+    fn book_update_request_maps_notable_entities() {
+        let req = to_book_update_request(&MediaServerBookMetadataUpdate {
+            notable_entities: Some(vec![MediaServerNotableEntity {
+                kind: "女性".to_string(),
+                name: "肛门".to_string(),
+            }]),
+            notable_entities_lock: Some(false),
+            ..book_update_base()
+        });
+        let v = json(&req);
+        assert_eq!(v["notableEntities"][0]["kind"], "女性");
+        assert_eq!(v["notableEntities"][0]["name"], "肛门");
+        assert_eq!(v["notableEntitiesLock"], false);
+
+        let req = to_book_update_request(&MediaServerBookMetadataUpdate {
+            notable_entities: Some(Vec::new()),
+            ..book_update_base()
+        });
+        assert_eq!(json(&req)["notableEntities"], serde_json::json!([]));
+    }
+
+    /// 重置请求：仅在服务端确认支持时才带 notableEntities（旧版本省略，避免未知字段报错）。
+    #[test]
+    fn book_reset_request_notable_entities_gated() {
+        let md = MediaServerBookMetadata::default();
+        let v = json(&book_metadata_reset_request("B", &md, false));
+        assert!(v.get("notableEntities").is_none());
+        let v = json(&book_metadata_reset_request("B", &md, true));
+        assert_eq!(v["notableEntities"], serde_json::json!([]));
+        let locked = MediaServerBookMetadata {
+            notable_entities_lock: true,
+            ..Default::default()
+        };
+        let v = json(&book_metadata_reset_request("B", &locked, true));
+        assert!(v.get("notableEntities").is_none(), "locked must be omitted");
     }
 
     // ---------- numberSort 反序列化与 Kotlin Float.toString ----------
 
+    /// 书籍 metadata JSON（`extra` 追加字段，用于 notableEntities 能力探测用例）。
+    fn book_metadata_json(extra: &str) -> String {
+        format!(
+            r#"{{"title":"t","titleLock":false,"summary":"","summaryLock":false,"number":null,"numberLock":false,"numberSort":12.5,"numberSortLock":false,"releaseDate":null,"releaseDateLock":false,"authors":[],"authorsLock":false,"tags":[],"tagsLock":false,"isbn":null,"isbnLock":false,"links":[],"linksLock":false{extra}}}"#
+        )
+    }
+
     #[test]
     fn book_dto_number_sort_deserializes_number() {
-        let dto: KomgaBookMetadataDto = serde_json::from_str(
-            r#"{"title":"t","titleLock":false,"summary":"","summaryLock":false,"number":null,"numberLock":false,"numberSort":12.5,"numberSortLock":false,"releaseDate":null,"releaseDateLock":false,"authors":[],"authorsLock":false,"tags":[],"tagsLock":false,"isbn":null,"isbnLock":false,"links":[],"linksLock":false}"#,
-        )
-        .unwrap();
+        let dto: KomgaBookMetadataDto = serde_json::from_str(&book_metadata_json("")).unwrap();
         assert_eq!(dto.number_sort, 12.5);
+    }
+
+    /// 能力探测：旧版 Komga 无 `notableEntities` 键 → false；≥1.29 有该键（空数组也算）→ true。
+    #[test]
+    fn book_dto_detects_notable_entities_support() {
+        let dto: KomgaBookMetadataDto = serde_json::from_str(&book_metadata_json("")).unwrap();
+        assert!(!dto.supports_notable_entities);
+        assert!(!dto.notable_entities_lock);
+
+        let dto: KomgaBookMetadataDto = serde_json::from_str(&book_metadata_json(
+            r#","notableEntities":[{"kind":"female","name":"x"}],"notableEntitiesLock":true"#,
+        ))
+        .unwrap();
+        assert!(dto.supports_notable_entities);
+        assert!(dto.notable_entities_lock);
+
+        // 键存在但值为 null（代理/中间版本）→ 也算支持，只是内容为空
+        let dto: KomgaBookMetadataDto =
+            serde_json::from_str(&book_metadata_json(r#","notableEntities":null"#)).unwrap();
+        assert!(dto.supports_notable_entities);
+
+        // 键名大小写不符（非 camelCase 契约）→ 视为不支持
+        let dto: KomgaBookMetadataDto =
+            serde_json::from_str(&book_metadata_json(r#","NotableEntities":[]"#)).unwrap();
+        assert!(!dto.supports_notable_entities);
+    }
+
+    /// 能力探测结果按客户端实例缓存：首个响应即锁定，后续相反的响应不覆盖。
+    #[test]
+    fn to_book_records_notable_entities_support_once() {
+        use std::sync::atomic::Ordering;
+        let client = session_test_client("");
+        let book_dto = |extra: &str| -> KomgaBookDto {
+            serde_json::from_str(&format!(
+                r#"{{"id":"b1","seriesId":"s1","seriesTitle":"S","libraryId":"l1","name":"n","url":"/n.cbz","fileName":"n","number":1,"oneshot":false,"deleted":false,"metadata":{}}}"#,
+                book_metadata_json(extra)
+            ))
+            .unwrap()
+        };
+        let _ = client.to_book(&book_dto(
+            r#","notableEntities":[{"kind":"female","name":"x"}]"#,
+        ));
+        assert_eq!(client.notable_entities_support.load(Ordering::Relaxed), 1);
+        let _ = client.to_book(&book_dto(""));
+        assert_eq!(client.notable_entities_support.load(Ordering::Relaxed), 1);
     }
 
     #[test]

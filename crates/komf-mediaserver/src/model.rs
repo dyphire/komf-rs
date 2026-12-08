@@ -124,6 +124,8 @@ pub struct MediaServerBookMetadata {
     pub tags_lock: bool,
     pub isbn_lock: bool,
     pub links_lock: bool,
+    /// 服务端「重要实体」锁定（Komga ≥1.29 / kmrs ≥0.27.3 才有）。
+    pub notable_entities_lock: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +279,13 @@ pub struct MediaServerSeriesMetadataUpdate {
     pub links_lock: Option<bool>,
 }
 
+/// 书籍「重要实体」（Komga ≥1.29 `notableEntities`；Rust 扩展，eHentai 命名空间标签拆分）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaServerNotableEntity {
+    pub kind: String,
+    pub name: String,
+}
+
 /// 书籍元数据更新负载 —— 对应 `MediaServerBookMetadataUpdate.kt`。
 #[derive(Debug, Clone, Default)]
 pub struct MediaServerBookMetadataUpdate {
@@ -289,6 +298,8 @@ pub struct MediaServerBookMetadataUpdate {
     pub links: Option<Vec<WebLink>>,
     pub number: Option<String>,
     pub number_sort: Option<f64>,
+    /// 重要实体（Rust 扩展）：`Some` 即整体替换，`Some(vec![])` 为清空。
+    pub notable_entities: Option<Vec<MediaServerNotableEntity>>,
 
     pub title_lock: Option<bool>,
     pub summary_lock: Option<bool>,
@@ -299,4 +310,5 @@ pub struct MediaServerBookMetadataUpdate {
     pub tags_lock: Option<bool>,
     pub isbn_lock: Option<bool>,
     pub links_lock: Option<bool>,
+    pub notable_entities_lock: Option<bool>,
 }

@@ -297,6 +297,20 @@ impl MetadataService {
         job_id
     }
 
+    /// provider 是否启用「命名空间标签 → 重要实体」拆分
+    /// （eHentai `tagNamespace` + `writeNotableEntities`，由 provider 自己决定）。
+    /// 按 library 解析 provider 实例（库级覆盖优先）。
+    fn provider_notable_split(
+        &self,
+        library_id: &MediaServerLibraryId,
+        provider: Option<CoreProviders>,
+    ) -> bool {
+        provider
+            .and_then(|name| self.metadata_providers.provider(&library_id.0, name))
+            .map(|provider| provider.notable_entities_split_enabled())
+            .unwrap_or(false)
+    }
+
     async fn identify_series_metadata_inner(
         &self,
         tx: &JobEventSender,
@@ -330,8 +344,10 @@ impl MetadataService {
                     // Rust 扩展：聚合模式下并入服务器原始 genres/tags
                     let metadata = self.merge_server_genres_tags(&series, &books, metadata);
                     let _ = tx.send(MetadataJobEvent::PostProcessingStart);
+                    let provider_notable_split =
+                        self.provider_notable_split(&series.library_id, Some(provider));
                     self.metadata_update_service
-                        .update_metadata(&series, metadata, Some(provider))
+                        .update_metadata(&series, metadata, Some(provider), provider_notable_split)
                         .await
                         .map_err(|e| (Some(provider), e.to_string()))?;
                     let _ = self
@@ -552,8 +568,15 @@ impl MetadataService {
         // Rust 扩展：聚合模式下并入服务器原始 genres/tags
         let metadata = self.merge_server_genres_tags(&series, &books, metadata);
         let _ = tx.send(MetadataJobEvent::PostProcessingStart);
+        let provider_notable_split =
+            self.provider_notable_split(&series.library_id, Some(provider_name));
         self.metadata_update_service
-            .update_metadata(&series, metadata, Some(provider_name))
+            .update_metadata(
+                &series,
+                metadata,
+                Some(provider_name),
+                provider_notable_split,
+            )
             .await
             .map_err(|e| (None, e.to_string()))?;
 
@@ -1107,8 +1130,10 @@ impl MetadataService {
         // Rust 扩展：聚合模式下并入服务器原始 genres/tags
         let metadata = self.merge_server_genres_tags(&series, &books, metadata);
         let _ = tx.send(MetadataJobEvent::PostProcessingStart);
+        let provider_notable_split =
+            self.provider_notable_split(&series.library_id, matched_provider);
         self.metadata_update_service
-            .update_metadata(&series, metadata, matched_provider)
+            .update_metadata(&series, metadata, matched_provider, provider_notable_split)
             .await
             .map_err(|e| (None, e.to_string()))?;
         tracing::info!(
@@ -1595,6 +1620,7 @@ impl MetadataService {
                         tags_lock: false,
                         isbn_lock: false,
                         links_lock: false,
+                        notable_entities_lock: false,
                     },
                     deleted: false,
                 });
@@ -3208,7 +3234,10 @@ mod job_lifecycle_tests {
         ) -> Result<(), MediaServerError> {
             unimplemented!()
         }
-        async fn reset_book_metadata(&self, _book: &MediaServerBook) -> Result<(), MediaServerError> {
+        async fn reset_book_metadata(
+            &self,
+            _book: &MediaServerBook,
+        ) -> Result<(), MediaServerError> {
             unimplemented!()
         }
         async fn reset_series_metadata(

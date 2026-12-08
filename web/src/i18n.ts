@@ -259,8 +259,13 @@ const dict: Record<string, { zh: string; en: string }> = {
   'f.webtoonsLanguage': { zh: '语言站台', en: 'Site language' },
   'f.titlePriority': { zh: '标题优先级', en: 'Title priority (titlePriority)' },
   'f.gidOnlyMatch': { zh: '仅 gid 精确匹配', en: 'GID-only matching' },
+  'f.tagNamespace': { zh: '标签命名空间', en: 'Tag namespace' },
   'f.tagTranslationEnabled': { zh: '启用标签翻译', en: 'Enable tag translation' },
   'f.titleTemplate': { zh: '标题模板', en: 'Title template (titleTemplate)' },
+  'f.writeNotableEntities': {
+    zh: '写入重要实体（Komga ≥1.29）',
+    en: 'Write notable entities (Komga ≥1.29)',
+  },
   'f.tagWhitelistFile': { zh: '标签白名单文件', en: 'Tag whitelist file (tagWhitelistFile)' },
   'f.maleOnlyTagsFile': { zh: 'male-only 标签文件', en: 'male-only tags file' },
   'f.ipbMemberId': { zh: 'exhentai 登录 Cookie（ipb_member_id）', en: 'exhentai login cookie (ipbMemberId)' },

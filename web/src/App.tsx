@@ -465,6 +465,8 @@ function ProviderList(props: {
                       <Field label={t('f.archiveIdleReleaseSecs')}><input type="number" min="0" value={cur.archive?.idleReleaseSecs ?? 60} onChange={(e) => upd([...base, 'archive', 'idleReleaseSecs'], Number(e.target.value))} /></Field>
                       <Field label={t('f.archiveSearchCategoryFilter')}><CommaField value={cur.archive?.searchCategoryFilter} onChange={(v) => upd([...base, 'archive', 'searchCategoryFilter'], v)} /></Field>
                       <Field label={t('f.archiveSearchUploaderFilter')}><CommaField value={cur.archive?.searchUploaderFilter} onChange={(v) => upd([...base, 'archive', 'searchUploaderFilter'], v)} /></Field>
+                      <SwitchField label={t('f.tagNamespace')} value={cur.tagNamespace} onChange={(v) => upd([...base, 'tagNamespace'], v)} />
+                      <SwitchField label={t('f.writeNotableEntities')} value={cur.writeNotableEntities} onChange={(v) => upd([...base, 'writeNotableEntities'], v)} />
                       <SwitchField label={t('f.tagTranslationEnabled')} value={cur.tagTranslationEnabled} onChange={(v) => upd([...base, 'tagTranslationEnabled'], v)} />
                       <Field label={t('f.tagTranslationUrl')}><Text value={cur.tagTranslationUrl} onChange={(v) => upd([...base, 'tagTranslationUrl'], v || null)} placeholder={t('ph.tagTranslationUrl')} /></Field>
                       <Field label={t('f.titleTemplate')}><Text value={cur.titleTemplate} onChange={(v) => upd([...base, 'titleTemplate'], v || null)} /></Field>
