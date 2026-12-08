@@ -342,7 +342,11 @@ impl MetadataPostProcessor {
             .into_iter()
             .map(|(book_id, metadata)| {
                 let merged = BookMetadata {
-                    title: metadata.as_ref().and_then(|m| m.title.clone()),
+                    // OneShot 的书籍与系列指向同一作品：优先使用按配置选择的系列主标题，
+                    // 未选择系列主标题时保留书籍级 provider 标题。
+                    title: series_metadata
+                        .title_name()
+                        .or_else(|| metadata.as_ref().and_then(|m| m.title.clone())),
                     summary: metadata
                         .as_ref()
                         .and_then(|m| m.summary.clone())
@@ -476,6 +480,27 @@ mod tests {
             None,
             vec![],
         )
+    }
+
+    fn single_book_input(
+        series: SeriesMetadata,
+        metadata: Option<BookMetadata>,
+        oneshot: bool,
+    ) -> SeriesAndBookMetadata {
+        let book_id = MediaServerBookId("book-1".into());
+        SeriesAndBookMetadata::new(series, HashMap::from([(book_id.clone(), metadata)]))
+            .with_book_oneshots(HashMap::from([(book_id, oneshot)]))
+    }
+
+    fn only_book_title(metadata: &SeriesAndBookMetadata) -> Option<&str> {
+        assert_eq!(metadata.book_metadata.len(), 1);
+        metadata
+            .book_metadata
+            .values()
+            .next()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.title.as_deref())
     }
 
     /// 主标题尊重 seriesTitleLanguage 配置：配置 zh → name_cn
@@ -942,5 +967,110 @@ mod tests {
             .map(|t| t.name.as_str())
             .collect();
         assert_eq!(alts, vec!["Berserk", "剣風伝奇ベルセルク"]);
+    }
+
+    /// OneShot 书籍与系列是同一作品：书籍标题使用按语言配置选择的系列主标题。
+    #[test]
+    fn oneshot_book_title_prefers_processed_series_title() {
+        let input = single_book_input(
+            bangumi_series(),
+            Some(BookMetadata {
+                title: Some("Frieren Chapter 1".into()),
+                ..Default::default()
+            }),
+            true,
+        );
+        let out = processor(Some("zh".into())).process(&input);
+        assert_eq!(
+            out.series_metadata.title.as_ref().unwrap().name,
+            "葬送的芙莉莲"
+        );
+        assert_eq!(only_book_title(&out), Some("葬送的芙莉莲"));
+    }
+
+    /// Provider 没有书籍级元数据时，OneShot 书籍仍获得系列主标题。
+    #[test]
+    fn oneshot_book_title_uses_series_title_without_book_metadata() {
+        let input = single_book_input(bangumi_series(), None, true);
+        let out = processor(None).process(&input);
+        assert_eq!(only_book_title(&out), Some("葬送のフリーレン"));
+    }
+
+    /// 未选择系列主标题时保留书籍级 provider 标题。
+    #[test]
+    fn oneshot_book_title_falls_back_to_provider_book_title() {
+        let input = single_book_input(
+            SeriesMetadata::default(),
+            Some(BookMetadata {
+                title: Some("Provider Book Title".into()),
+                ..Default::default()
+            }),
+            true,
+        );
+        let out = processor(None).process(&input);
+        assert!(out.series_metadata.title.is_none());
+        assert_eq!(only_book_title(&out), Some("Provider Book Title"));
+    }
+
+    /// 非 OneShot 不使用系列标题覆盖书籍级标题。
+    #[test]
+    fn non_oneshot_book_title_is_unchanged() {
+        let input = single_book_input(
+            bangumi_series(),
+            Some(BookMetadata {
+                title: Some("Provider Book Title".into()),
+                ..Default::default()
+            }),
+            false,
+        );
+        let out = processor(None).process(&input);
+        assert_eq!(only_book_title(&out), Some("Provider Book Title"));
+    }
+
+    /// 多书系列即使书籍带有 OneShot 标记，也不套用单本 OneShot 标题规则。
+    #[test]
+    fn multi_book_series_book_titles_are_unchanged() {
+        let first_id = MediaServerBookId("book-1".into());
+        let second_id = MediaServerBookId("book-2".into());
+        let input = SeriesAndBookMetadata::new(
+            bangumi_series(),
+            HashMap::from([
+                (
+                    first_id.clone(),
+                    Some(BookMetadata {
+                        title: Some("Chapter 1".into()),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    second_id.clone(),
+                    Some(BookMetadata {
+                        title: Some("Chapter 2".into()),
+                        ..Default::default()
+                    }),
+                ),
+            ]),
+        )
+        .with_book_oneshots(HashMap::from([
+            (first_id.clone(), true),
+            (second_id.clone(), true),
+        ]));
+        let out = processor(None).process(&input);
+        assert_eq!(
+            out.book_metadata[&first_id]
+                .as_ref()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Chapter 1")
+        );
+        assert_eq!(
+            out.book_metadata[&second_id]
+                .as_ref()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Chapter 2")
+        );
     }
 }
