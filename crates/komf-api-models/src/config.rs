@@ -367,6 +367,14 @@ pub struct EHentaiConfigDto {
     pub translator_keywords: Option<Vec<String>>,
     pub male_only_tags_file: Option<String>,
     pub title_template: Option<String>,
+    /// 标签命名空间（Rust 扩展）：true → 标签统一带命名空间前缀，命名空间本身也可翻译；
+    /// 未配置/false → 保持原有标签形态。
+    #[serde(default)]
+    pub tag_namespace: Option<bool>,
+    /// 写入重要实体（Rust 扩展）：需与 `tagNamespace` 同时开启；Komga ≥1.29 才有
+    /// `notableEntities`，不支持时自动回退仅写 tags。
+    #[serde(default)]
+    pub write_notable_entities: Option<bool>,
     /// EhTagTranslation 标签翻译（hentai-assistant 对齐）：false/未配置 → 不翻译；
     /// url 指定翻译库下载地址（缺省官方 release；应用内部定期更新，缓存 workDir/ehentai/db.text.json）。
     #[serde(default)]

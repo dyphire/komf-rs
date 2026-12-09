@@ -1306,6 +1306,7 @@ fn to_media_server_book(chapter: &KavitaChapter, volume: &KavitaVolume) -> Media
             tags_lock: chapter.tags_locked,
             isbn_lock: false,
             links_lock: false,
+            notable_entities_lock: false,
         },
         deleted: false,
     }

@@ -109,6 +109,15 @@ pub trait MediaServerClient: Send + Sync {
         book_id: &MediaServerBookId,
         metadata: &MediaServerBookMetadataUpdate,
     ) -> Result<(), MediaServerError>;
+
+    /// 服务端是否支持书籍「重要实体」（Komga ≥1.29 `notableEntities`）。
+    /// 纯能力判定，与是否启用无关（是否写入由 provider 的
+    /// `MetadataProvider::notable_entities_split_enabled` 决定）。
+    /// 默认不支持；Komga 实现按响应字段探测（首个响应后缓存）。
+    async fn supports_notable_entities(&self, _series_id: &MediaServerSeriesId) -> bool {
+        false
+    }
+
     async fn delete_book_thumbnail(
         &self,
         book_id: &MediaServerBookId,

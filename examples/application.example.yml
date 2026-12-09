@@ -366,6 +366,11 @@ metadataProviders:
       titlePriority: jpn            # "jpn"=日文标题优先（默认）/ "title"=英文标题优先
       translatorKeywords: []        # 自定义汉化组关键词（空=内置 10 个）
       maleOnlyTagsFile: null        # male-only 标签 json 路径（缺省 workDir/ehentai/male_only_taglist.json 自动下载）
+      tagNamespace: false           # 标签命名空间：true → 标签统一写成 `命名空间:标签名`
+                                    #   （命名空间本身也翻译，如 parody:… / 角色:…；other / tag 前缀保持英文原样）
+                                    #   false → 保持原有形态（parody: / character: 带前缀，其余裸名）
+      writeNotableEntities: false   # 写入重要实体（Komga ≥1.29，需同时开启 tagNamespace）：
+                                    #   非 other/tag 前缀标签写入书籍 notableEntities，tags 只留裸标签名
       tagTranslationEnabled: false  # EhTagTranslation 标签翻译（hentai-assistant 对齐）：true 启用
                                     #   应用内部统一接管更新：缓存 workDir/ehentai/db.text.json，每 24h 检查下载
       tagTranslationUrl: null      # 翻译库下载 URL（缺省官方 release db.text.json）

@@ -429,6 +429,16 @@ pub struct EHentaiConfig {
     /// 示例：`{{title}}{% if translator %} [{{ translator }}]{% endif %}`
     #[serde(default)]
     pub title_template: String,
+    /// 标签命名空间（Rust 扩展）：false（默认）→ 保持原有标签形态（`parody:` / `character:`
+    /// 带前缀，其余裸名）；true → 所有保留标签统一写成 `命名空间:标签名`，命名空间本身也翻译
+    /// （EhTagTranslation 的 `frontMatters.name`；`other` / `tag` 保持英文原样）。
+    #[serde(default)]
+    pub tag_namespace: bool,
+    /// 写入重要实体（Rust 扩展）：与 `tag_namespace` 同时开启时，把非 `other`/`tag` 前缀的
+    /// 命名空间标签写入媒体服务器书籍的「重要实体」（Komga ≥1.29 `notableEntities`），
+    /// tags 只保留裸标签名。媒体服务器不支持时自动回退为仅写 tags。
+    #[serde(default)]
+    pub write_notable_entities: bool,
     /// EhTagTranslation 标签翻译（hentai-assistant ehtranslator.py 对齐）：
     /// false（默认）→ 不翻译；true → 由应用内部统一管理翻译库更新
     /// （缓存到 workDir/ehentai/db.text.json，启动加载 + 每 24h 检查下载）并在标签处理时应用翻译。
@@ -535,6 +545,8 @@ impl Default for EHentaiConfig {
             translator_keywords: Vec::new(),
             male_only_tags_file: None,
             title_template: String::new(),
+            tag_namespace: false,
+            write_notable_entities: false,
             tag_translation_enabled: false,
             tag_translation_url: None,
             search_domain: default_ehentai_search_domain(),

@@ -228,6 +228,13 @@ pub trait MetadataProvider: Send + Sync {
         None
     }
 
+    /// 是否启用「命名空间标签 → 重要实体」拆分（provider 自己的输出决策）。
+    /// 仅 eHentai 在 `tagNamespace` + `writeNotableEntities` 同时开启时为 true：
+    /// 命名空间形态是拆分 kind/name 的前提，两开关缺一不可。默认 false。
+    fn notable_entities_split_enabled(&self) -> bool {
+        false
+    }
+
     /// 本 provider 是否写入 alternativeTitles（`seriesMetadata.alternativeTitles`）。
     /// false 时最终写入仅保留主标题（备选不写入）；匹配与主标题语言选择仍用全量标题，不受影响。
     /// 默认 true（保持既有行为）；各 provider 返回自身 `SeriesMetadataConfig.alternative_titles`。

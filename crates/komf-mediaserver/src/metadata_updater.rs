@@ -13,6 +13,13 @@ use komf_core::util::heavy_pool::spawn_heavy;
 use komf_core::util::{case_insensitive_nat_sort, BookNameParser};
 use std::sync::Arc;
 
+/// eHentai 标签命名空间 → Komga 书籍 notableEntities 的拆分结果。
+struct NotableSplit {
+    /// 保留在 tags 的标签：拆发生效时即便是空列表也要显式下发，清掉上一轮残留的前缀标签。
+    kept_tags: Vec<String>,
+    entities: Vec<MediaServerNotableEntity>,
+}
+
 pub struct MetadataUpdater {
     media_server_client: Arc<dyn MediaServerClient>,
     repository: Arc<KomfJobsRepository>,
@@ -91,17 +98,23 @@ impl MetadataUpdater {
         series: &MediaServerSeries,
         metadata: SeriesAndBookMetadata,
         provider: Option<CoreProviders>,
+        provider_notable_split: bool,
     ) -> Result<(), MediaServerError> {
         // 所有权转移：翻译完成后原始书籍元数据（含全部封面 bytes）即可释放，
         // 避免系列全程驻留（大系列封面合计可达数百 MB）。
         let translated = self.translate_metadata(&metadata, provider);
         drop(metadata);
-        let processed = self.post_processor.process(&translated);
-        self.update_series_metadata(series, &processed.series_metadata)
+        let mut processed = self.post_processor.process(&translated);
+        // eHentai 标签命名空间 + Komga notableEntities：把非 other/tag 前缀的标签从 tags
+        // 迁到书籍 notableEntities（服务端不支持时保持全前缀 tags 不变，绝不丢数据）。
+        let notable_split = self
+            .split_notable_entities(series, &mut processed, provider_notable_split)
+            .await;
+        self.update_series_metadata(series, &processed.series_metadata, notable_split.as_ref())
             .await?;
         // 回传消费后的 processed（book_metadata 已逐本取空），供后续 mylar 导出复用系列元数据。
         let processed = self
-            .update_book_metadata(series, translated, processed)
+            .update_book_metadata(series, translated, processed, notable_split.as_ref())
             .await?;
 
         if self.update_modes.contains(&UpdateMode::MylarSeriesJson) {
@@ -208,15 +221,46 @@ impl MetadataUpdater {
         Ok(())
     }
 
+    /// 拆分「命名空间」标签：命中 `NOTABLE_TAG_NAMESPACES` 的前缀迁到书籍 notableEntities，
+    /// `other:` / `tag:` 去掉前缀后按裸标签名留在 tags。
+    ///
+    /// `provider_notable_split` 为 provider 侧「是否拆到重要实体」的决策
+    /// （eHentai：`tagNamespace` + `writeNotableEntities` 同时开启）；再叠加媒体服务器
+    /// 能力探测（Komga ≥1.29 才有该字段），任一不满足即返回 None → 保持原标签形态不改动。
+    async fn split_notable_entities(
+        &self,
+        series: &MediaServerSeries,
+        processed: &mut SeriesAndBookMetadata,
+        provider_notable_split: bool,
+    ) -> Option<NotableSplit> {
+        if !provider_notable_split
+            || !self
+                .media_server_client
+                .supports_notable_entities(&series.id)
+                .await
+        {
+            return None;
+        }
+        Some(apply_notable_split(processed))
+    }
+
     async fn update_series_metadata(
         &self,
         series: &MediaServerSeries,
         metadata: &SeriesMetadata,
+        notable_split: Option<&NotableSplit>,
     ) -> Result<(), MediaServerError> {
         if self.update_modes.contains(&UpdateMode::Api) {
-            let metadata_update = self
+            let mut metadata_update = self
                 .metadata_update_mapper
                 .to_series_metadata_update(metadata, &series.metadata);
+            // 拆分生效时显式下发 tags（即便是空列表）：避免旧的 `female:` / `character:`
+            // 前缀标签因「空即不写」而残留。
+            if let Some(split) = notable_split {
+                if !series.metadata.tags_lock {
+                    metadata_update.tags = Some(split.kept_tags.clone());
+                }
+            }
             self.media_server_client
                 .update_series_metadata(&series.id, &metadata_update)
                 .await?;
@@ -325,6 +369,7 @@ impl MetadataUpdater {
         series: &MediaServerSeries,
         unprocessed: SeriesAndBookMetadata,
         mut processed: SeriesAndBookMetadata,
+        notable_split: Option<&NotableSplit>,
     ) -> Result<SeriesAndBookMetadata, MediaServerError> {
         // 重新拉取书籍列表以获取最新书名（对应 Kotlin 中按书名排序）
         let books = self.media_server_client.get_books(&series.id).await?;
@@ -353,11 +398,20 @@ impl MetadataUpdater {
             for mode in &self.update_modes {
                 match mode {
                     UpdateMode::Api => {
-                        let update = self.metadata_update_mapper.to_book_metadata_update(
+                        let mut update = self.metadata_update_mapper.to_book_metadata_update(
                             metadata.as_ref(),
                             Some(&processed.series_metadata),
                             book,
                         );
+                        // 拆分生效：书籍 tags 同步保留列表（含空列表），并写入重要实体。
+                        if let Some(split) = notable_split {
+                            if !book.metadata.tags_lock {
+                                update.tags = Some(split.kept_tags.clone());
+                            }
+                            if !book.metadata.notable_entities_lock {
+                                update.notable_entities = Some(split.entities.clone());
+                            }
+                        }
                         self.media_server_client
                             .update_book_metadata(&book.id, &update)
                             .await?;
@@ -599,6 +653,28 @@ impl MetadataUpdater {
     }
 }
 
+/// 拆分命名空间标签并同步回系列/书籍 tags（纯逻辑，便于测试）：
+/// 系列 tags 与每本书的 tags 都替换为「保留列表」，可迁移部分转成 notableEntities。
+fn apply_notable_split(processed: &mut SeriesAndBookMetadata) -> NotableSplit {
+    let (kept_tags, notable) =
+        komf_core::providers::ehentai::split_notable_tags(&processed.series_metadata.tags);
+    // 系列与书籍 tags 同步：单本 oneshot 的书籍 tags 是系列 tags 的拷贝，
+    // 不同步会残留 `female:` / `character:` 前缀。
+    processed.series_metadata.tags = kept_tags.clone();
+    for metadata in processed.book_metadata.values_mut() {
+        if let Some(metadata) = metadata.as_mut() {
+            metadata.tags = kept_tags.clone();
+        }
+    }
+    NotableSplit {
+        kept_tags,
+        entities: notable
+            .into_iter()
+            .map(|(kind, name)| MediaServerNotableEntity { kind, name })
+            .collect(),
+    }
+}
+
 /// 对系列（genres + tags）与书籍元数据（tags）做英文 → 中文翻译
 /// （精确匹配，未命中保留原文）。score/publisher 等合成标签由 post_processor
 /// 在翻译之后追加，天然不参与翻译。
@@ -677,5 +753,58 @@ mod tests {
         assert_eq!(book.tags, vec!["冒险", "四格漫画"]);
         // 原对象不被修改（clone 语义）
         assert_eq!(metadata.series_metadata.genres[0], "Action");
+    }
+
+    /// 拆分：系列与（oneshot 拷贝的）书籍 tags 同步只剩裸标签名（other/tag 前缀已去掉），
+    /// 其余前缀标签转成 notableEntities（保持顺序）。
+    #[test]
+    fn apply_notable_split_moves_namespace_tags_to_books() {
+        let series = series_with(
+            vec![],
+            vec![
+                "character:Ch".into(),
+                "other:webtoon".into(),
+                "女性:肛门".into(),
+                "tag:tt".into(),
+                "score:8".into(),
+            ],
+        );
+        let mut book_meta = BookMetadata::default();
+        book_meta.tags = series.tags.clone();
+        let book_id = MediaServerBookId("b1".into());
+        let mut metadata = SeriesAndBookMetadata::new(series, {
+            let mut m = std::collections::HashMap::new();
+            m.insert(book_id.clone(), Some(book_meta));
+            m
+        });
+
+        let split = apply_notable_split(&mut metadata);
+        // `other:` / `tag:` 前缀去掉，tags 只保留裸标签名
+        assert_eq!(
+            split.kept_tags,
+            vec!["webtoon", "tt", "score:8"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(metadata.series_metadata.tags, split.kept_tags);
+        // 书籍 tags 同步（oneshot 场景书籍 tags 原本是系列 tags 的拷贝）
+        assert_eq!(
+            metadata.book_metadata[&book_id].as_ref().unwrap().tags,
+            split.kept_tags
+        );
+        assert_eq!(
+            split.entities,
+            vec![
+                MediaServerNotableEntity {
+                    kind: "character".into(),
+                    name: "Ch".into(),
+                },
+                MediaServerNotableEntity {
+                    kind: "女性".into(),
+                    name: "肛门".into(),
+                },
+            ]
+        );
     }
 }
